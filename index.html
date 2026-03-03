@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Dodger - Powerups</title>
+    <style>
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            background-color: #050505; overflow: hidden;
+            touch-action: none; font-family: sans-serif;
+        }
+        canvas { display: block; }
+        
+        #ui {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            color: white; text-align: center;
+            display: none; text-shadow: 0 0 10px #fff;
+            pointer-events: none;
+        }
+        #ui h1 { margin: 0; font-size: 3rem; }
+        #ui p { font-size: 1.5rem; margin: 10px 0; }
+        
+        .neon-btn {
+            margin: 10px; padding: 15px 30px;
+            font-size: 1.2rem; background: #0ff;
+            color: #000; border: none; border-radius: 5px;
+            cursor: pointer; box-shadow: 0 0 15px #0ff;
+            font-weight: bold; pointer-events: auto;
+            text-transform: uppercase;
+        }
+        .neon-btn:hover { background: #fff; box-shadow: 0 0 25px #fff; }
+
+        #startOverlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.85); color: white;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            z-index: 10;
+        }
+        #startOverlay h1 { font-size: 3rem; text-shadow: 0 0 15px #0ff; margin-bottom: 40px;}
+        .button-container { display: flex; flex-wrap: wrap; justify-content: center;}
+    </style>
+</head>
+<body>
+
+    <!-- Start Screen with Mode Selection -->
+    <div id="startOverlay">
+        <h1>NEON DODGER</h1>
+        <div class="button-container">
+            <button class="neon-btn" id="btnVert">Vertical Mode</button>
+            <button class="neon-btn" id="btnHorz">Horizontal Mode</button>
+        </div>
+        <p style="margin-top: 20px; color: #0f0; text-shadow: 0 0 10px #0f0;">Grab GREEN blocks for Rapid Fire!</p>
+    </div>
+
+    <!-- UI Overlay for Game Over -->
+    <div id="ui">
+        <h1>GAME OVER</h1>
+        <p>Score: <span id="finalScore">0</span></p>
+        <button class="neon-btn" id="restartBtn">Play Again</button>
+        <br>
+        <button class="neon-btn" style="background:#f0f; box-shadow:0 0 15px #f0f;" id="menuBtn">Main Menu</button>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        // --- 1. SETUP AND VARIABLES ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const ui = document.getElementById('ui');
+        const startOverlay = document.getElementById('startOverlay');
+        const finalScoreText = document.getElementById('finalScore');
+        
+        let width, height, animationId;
+        let score = 0;
+        let highScore = localStorage.getItem('neonDodgerHigh2') || 0; 
+        let frameCount = 0;
+        let isGameOver = false;
+        let gameStarted = false;
+        let gameMode = 'vertical'; 
+        let countdownValue = -1; // Added for the countdown timer
+
+        // Level Up Pulse
+        let pulseAlpha = 0;
+        let pulseColor = '#0ff';
+
+        // Game Entities
+        const player = { x: 0, y: 0, size: 40, color: '#0ff', shootTimer: 0 };
+        let obstacles = [];
+        let particles = [];
+        let powerups = [];
+        let projectiles = [];
+
+        // --- 2. AUDIO SYSTEM ---
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        let audioCtx;
+
+        function initAudio() {
+            if (!audioCtx) audioCtx = new AudioContext();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }
+
+        function playSound(type) {
+            if (!audioCtx) return;
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            if (type === 'score') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(800, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(1200, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0.05, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'explosion') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + 0.5);
+                gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.5);
+            } else if (type === 'levelup') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.setValueAtTime(600, audioCtx.currentTime + 0.1);
+                osc.frequency.setValueAtTime(800, audioCtx.currentTime + 0.2);
+                gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.4);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.4);
+            } else if (type === 'powerup') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(1200, audioCtx.currentTime + 0.3);
+                gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+                gainNode.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.3);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.3);
+            } else if (type === 'shoot') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(1000, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(500, audioCtx.currentTime + 0.1);
+                gainNode.gain.setValueAtTime(0.05, audioCtx.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+            }
+        }
+
+        // --- 3. CANVAS & POSITIONS ---
+        function resetPlayerPosition() {
+            if (gameMode === 'vertical') {
+                player.x = width / 2 - player.size / 2;
+                player.y = height - player.size - 50; // Locked to bottom
+            } else {
+                player.x = width - player.size - 50;  // Locked to right side
+                player.y = height / 2 - player.size / 2;
+            }
+        }
+
+        function resize() {
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = width;
+            canvas.height = height;
+            if (!gameStarted) resetPlayerPosition();
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // --- 4. GAME LOGIC & DRAWING ---
+        function drawNeonRect(x, y, size, color, alpha = 1) {
+            ctx.globalAlpha = alpha;
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = color;
+            ctx.fillStyle = color;
+            ctx.fillRect(x, y, size, size);
+            ctx.shadowBlur = 0; 
+            ctx.globalAlpha = 1;
+        }
+
+        function createExplosion(x, y, color) {
+            for (let i = 0; i < 30; i++) {
+                particles.push({
+                    x: x + 20, y: y + 20,
+                    vx: (Math.random() - 0.5) * 15, vy: (Math.random() - 0.5) * 15,
+                    size: Math.random() * 8 + 2, color: color, life: 1.0
+                });
+            }
+        }
+
+        function triggerLevelUp() {
+            pulseAlpha = 0.6; 
+            pulseColor = `hsl(${Math.random() * 360}, 100%, 50%)`; 
+            playSound('levelup');
+        }
+
+        // Helper function for adding score to keep code clean
+        function addScore(playBlipSound = true) {
+            score++;
+            if (playBlipSound) playSound('score');
+            
+            if (score % 20 === 0 && score > 0) {
+                triggerLevelUp();
+            }
+
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('neonDodgerHigh2', highScore);
+            }
+        }
+
+        function update() {
+            if (!gameStarted) return;
+            
+            // Draw background pulse
+            ctx.clearRect(0, 0, width, height);
+            if (pulseAlpha > 0) {
+                ctx.fillStyle = pulseColor;
+                ctx.globalAlpha = pulseAlpha;
+                ctx.fillRect(0, 0, width, height);
+                ctx.globalAlpha = 1;
+                pulseAlpha -= 0.01; 
+            }
+
+            // Powerup Logic: Handle the active shooting timer
+            if (player.shootTimer > 0) {
+                player.shootTimer--;
+                player.color = '#0f0'; // Player turns green while active!
+                
+                // Fire a projectile every 15 frames
+                if (player.shootTimer % 15 === 0 && !isGameOver) {
+                    playSound('shoot');
+                    projectiles.push({
+                        x: gameMode === 'vertical' ? player.x + player.size/2 - 5 : player.x - 10,
+                        y: gameMode === 'vertical' ? player.y - 10 : player.y + player.size/2 - 5,
+                        size: 10, speed: 12, color: '#0f0'
+                    });
+                }
+            } else {
+                player.color = '#0ff'; // Revert back to cyan when timer runs out
+            }
+
+            // --- COUNTDOWN DISPLAY ---
+            if (countdownValue >= 0) {
+                ctx.fillStyle = countdownValue === 0 ? '#0f0' : '#0ff';
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = ctx.fillStyle;
+                ctx.font = 'bold 120px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                let text = countdownValue === 0 ? "GO!" : countdownValue;
+                ctx.fillText(text, width / 2, height / 2);
+                ctx.shadowBlur = 0; 
+                ctx.textBaseline = 'alphabetic'; // reset
+            }
+
+            // --- SPAWNING ---
+            // Only spawn if game is active AND countdown is finished
+            if (!isGameOver && countdownValue < 0) {
+                // Spawn Obstacles
+                const spawnRate = Math.max(12, 45 - Math.floor(score / 5)); 
+                if (frameCount % spawnRate === 0) {
+                    const size = 30 + Math.random() * 20;
+                    const speed = 5 + Math.random() * 3 + (score / 15); 
+                    
+                    if (gameMode === 'vertical') {
+                        obstacles.push({ x: Math.random() * (width - size), y: -size, size: size, speed: speed, color: '#f00' });
+                    } else {
+                        // Horizontal: Spawn on the LEFT
+                        obstacles.push({ x: -size, y: Math.random() * (height - size), size: size, speed: speed, color: '#f00' });
+                    }
+                }
+
+                // Spawn Powerups (rarely, roughly every 8-10 seconds)
+                if (frameCount % 500 === 0 && frameCount > 0) {
+                    const pSize = 25;
+                    const pSpeed = 3; // Falls slower than obstacles
+                    if (gameMode === 'vertical') {
+                        powerups.push({ x: Math.random() * (width - pSize), y: -pSize, size: pSize, speed: pSpeed, color: '#0f0' });
+                    } else {
+                        powerups.push({ x: -pSize, y: Math.random() * (height - pSize), size: pSize, speed: pSpeed, color: '#0f0' });
+                    }
+                }
+            }
+
+            // --- UPDATE & DRAW POWERUPS ---
+            for (let i = 0; i < powerups.length; i++) {
+                let p = powerups[i];
+                if (!isGameOver) {
+                    if (gameMode === 'vertical') p.y += p.speed; 
+                    else p.x += p.speed;
+                }
+                drawNeonRect(p.x, p.y, p.size, p.color);
+
+                // Check player grabbing powerup
+                if (!isGameOver && player.x < p.x + p.size && player.x + player.size > p.x &&
+                    player.y < p.y + p.size && player.y + player.size > p.y) {
+                    
+                    playSound('powerup');
+                    player.shootTimer = 300; // 5 seconds of rapid fire (at 60 frames per sec)
+                    powerups.splice(i, 1);
+                    i--;
+                    continue;
+                }
+
+                // Remove if off screen
+                let passedScreen = (gameMode === 'vertical') ? (p.y > height) : (p.x > width);
+                if (passedScreen) {
+                    powerups.splice(i, 1);
+                    i--;
+                }
+            }
+
+            // --- UPDATE & DRAW PROJECTILES ---
+            for (let i = 0; i < projectiles.length; i++) {
+                let p = projectiles[i];
+                // Projectiles move opposite to obstacles
+                if (gameMode === 'vertical') p.y -= p.speed;
+                else p.x -= p.speed;
+
+                drawNeonRect(p.x, p.y, p.size, p.color);
+
+                let hitObstacle = false;
+
+                // Check collision with Red Obstacles
+                for (let j = 0; j < obstacles.length; j++) {
+                    let obs = obstacles[j];
+                    if (p.x < obs.x + obs.size && p.x + p.size > obs.x &&
+                        p.y < obs.y + obs.size && p.y + p.size > obs.y) {
+                        
+                        // Hit confirmed!
+                        playSound('explosion');
+                        createExplosion(obs.x, obs.y, '#f00'); // Red explosion
+                        obstacles.splice(j, 1); // Destroy obstacle
+                        addScore(false); // Add score, but don't play the blip sound
+                        hitObstacle = true;
+                        break;
+                    }
+                }
+
+                if (hitObstacle) {
+                    projectiles.splice(i, 1); // Destroy projectile
+                    i--;
+                    continue;
+                }
+
+                // Remove projectile if it flies off screen
+                if ((gameMode === 'vertical' && p.y < 0) || (gameMode !== 'vertical' && p.x < 0)) {
+                    projectiles.splice(i, 1);
+                    i--;
+                }
+            }
+
+            // --- UPDATE & DRAW OBSTACLES ---
+            for (let i = 0; i < obstacles.length; i++) {
+                let obs = obstacles[i];
+                
+                if (!isGameOver) {
+                    if (gameMode === 'vertical') obs.y += obs.speed; 
+                    else obs.x += obs.speed; // Move Left to Right
+                }
+                
+                drawNeonRect(obs.x, obs.y, obs.size, obs.color);
+
+                // Collision Detection (Player dies)
+                if (!isGameOver &&
+                    player.x < obs.x + obs.size && player.x + player.size > obs.x &&
+                    player.y < obs.y + obs.size && player.y + player.size > obs.y) {
+                    
+                    playSound('explosion');
+                    createExplosion(player.x, player.y, player.color); // Cyan/Green explosion
+                    handleGameOver();
+                }
+
+                // Scoring Logic (Check if dodged off screen)
+                let passedScreen = (gameMode === 'vertical') ? (obs.y > height) : (obs.x > width);
+                if (!isGameOver && passedScreen) {
+                    obstacles.splice(i, 1);
+                    i--;
+                    addScore(true); // Add score and play the blip sound
+                }
+            }
+
+            // --- UPDATE & DRAW PARTICLES ---
+            for (let i = 0; i < particles.length; i++) {
+                let p = particles[i];
+                p.x += p.vx; p.y += p.vy; p.life -= 0.03;
+                if (p.life <= 0) { particles.splice(i, 1); i--; } 
+                else { drawNeonRect(p.x, p.y, p.size, p.color, Math.max(0, p.life)); }
+            }
+
+            // --- DRAW PLAYER ---
+            if (!isGameOver) drawNeonRect(player.x, player.y, player.size, player.color);
+
+            // --- DRAW HUD ---
+            ctx.fillStyle = '#fff';
+            ctx.font = 'bold 20px sans-serif';
+            ctx.textAlign = "left";
+            ctx.fillText(`Score: ${score}`, 20, 40);
+            ctx.textAlign = "right";
+            ctx.fillStyle = '#ff0';
+            ctx.fillText(`High Score: ${highScore}`, width - 20, 40);
+
+            // Only progress the game difficulty framecount when playing
+            if (!isGameOver && countdownValue < 0) {
+                frameCount++;
+            }
+            animationId = requestAnimationFrame(update);
+        }
+
+        // --- 5. DRAG CONTROLS ---
+        let isDragging = false;
+
+        function updatePlayerPosition(e) {
+            if (isGameOver || !gameStarted) return;
+            let clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            let clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            
+            if (gameMode === 'vertical') {
+                player.x = clientX - player.size / 2;
+                player.x = Math.max(0, Math.min(width - player.size, player.x));
+            } else {
+                // Horizontal mode: player moves UP and DOWN
+                player.y = clientY - player.size / 2;
+                player.y = Math.max(0, Math.min(height - player.size, player.y));
+            }
+        }
+
+        window.addEventListener('mousedown', (e) => { isDragging = true; updatePlayerPosition(e); });
+        window.addEventListener('mousemove', (e) => { if (isDragging) updatePlayerPosition(e); });
+        window.addEventListener('mouseup', () => { isDragging = false; });
+        
+        window.addEventListener('touchstart', (e) => { isDragging = true; updatePlayerPosition(e); }, {passive: false});
+        window.addEventListener('touchmove', (e) => { 
+            if (isDragging) { e.preventDefault(); updatePlayerPosition(e); }
+        }, {passive: false});
+        window.addEventListener('touchend', () => { isDragging = false; });
+
+        // --- 6. GAME STATES ---
+        let countInterval;
+
+        function startGame(mode) {
+            initAudio();
+            if (animationId) cancelAnimationFrame(animationId); // FIX: Stop the old loop!
+            if (countInterval) clearInterval(countInterval);
+
+            gameMode = mode;
+            startOverlay.style.display = 'none';
+            ui.style.display = 'none';
+            gameStarted = true;
+            isGameOver = false;
+            
+            // Reset variables
+            score = 0; frameCount = 0; pulseAlpha = 0; countdownValue = 3;
+            obstacles = []; particles = []; powerups = []; projectiles = [];
+            player.shootTimer = 0; player.color = '#0ff';
+            
+            resetPlayerPosition();
+            update();
+
+            // Start Countdown Timer
+            playSound('score');
+            countInterval = setInterval(() => {
+                if (isGameOver || !gameStarted) {
+                    clearInterval(countInterval);
+                    return;
+                }
+                countdownValue--;
+                if (countdownValue > 0) {
+                    playSound('score');
+                } else if (countdownValue === 0) {
+                    playSound('powerup'); // "GO!" sound
+                } else {
+                    clearInterval(countInterval);
+                }
+            }, 1000);
+        }
+
+        document.getElementById('btnVert').addEventListener('click', () => startGame('vertical'));
+        document.getElementById('btnHorz').addEventListener('click', () => startGame('horizontal'));
+
+        function handleGameOver() {
+            isGameOver = true;
+            ui.style.display = 'block';
+            finalScoreText.innerText = score;
+        }
+
+        document.getElementById('restartBtn').addEventListener('click', () => {
+            startGame(gameMode); 
+        });
+
+        document.getElementById('menuBtn').addEventListener('click', () => {
+            isGameOver = true;
+            gameStarted = false;
+            if (animationId) cancelAnimationFrame(animationId); // FIX: Stop old loop
+            if (countInterval) clearInterval(countInterval);
+            ui.style.display = 'none';
+            startOverlay.style.display = 'flex';
+            ctx.clearRect(0, 0, width, height); 
+        });
+
+    </script>
+</body>
+</html>
